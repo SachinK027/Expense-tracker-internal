@@ -9,14 +9,15 @@ import { Spinner } from '@/components/ui/Loading'
 interface Props {
   groupId: string
   members: TiffinMember[]
+  prefill?: { fromId: string; toId: string; amount: number } | null
   onDone: () => void
 }
 
-export function TiffinSettlementForm({ groupId, members, onDone }: Props) {
+export function TiffinSettlementForm({ groupId, members, prefill, onDone }: Props) {
   const { user } = useAuth()
-  const [fromId, setFromId] = useState(user?.id || '')
-  const [toId, setToId] = useState('')
-  const [amount, setAmount] = useState('')
+  const [fromId, setFromId] = useState(prefill?.fromId || user?.id || '')
+  const [toId, setToId] = useState(prefill?.toId || '')
+  const [amount, setAmount] = useState(prefill ? String(prefill.amount) : '')
   const [date, setDate] = useState(todayISO())
   const [notes, setNotes] = useState('')
   const [saving, setSaving] = useState(false)

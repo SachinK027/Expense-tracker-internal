@@ -30,7 +30,13 @@ export function PushPrompt({ banner = false }: { banner?: boolean }) {
       if (next === 'on') toast.success('Notifications are on for this phone')
     } catch (err) {
       console.error(err)
-      toast.error('Could not turn on notifications. Please try again later.')
+      // The browser itself has no working push service (in-app browsers, Brave with push switched off)
+      const noPushService = err instanceof DOMException && err.name === 'AbortError'
+      toast.error(
+        noPushService
+          ? 'This browser cannot receive notifications. Please open Hisaab in Chrome or Edge.'
+          : 'Could not turn on notifications. Please try again later.'
+      )
     } finally {
       setBusy(false)
     }
