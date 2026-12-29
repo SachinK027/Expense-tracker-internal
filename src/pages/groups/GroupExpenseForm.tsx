@@ -266,12 +266,21 @@ export function GroupExpenseForm({ groupId, groupName, members, initial, onDone 
       }
 
       await supabase.from('expense_participants').delete().eq('expense_id', initial.id)
-      await supabase.from('expense_payments').delete().eq('expense_id', initial.id)
 
-      const { data: payRows, error: payErr } = await supabase
-        .from('expense_payments')
-        .insert([{ expense_id: initial.id, user_id: payerId, amount: total }])
-        .select('id, user_id, amount')
+      // Keep the same payment row: the linked personal expense is matched by its id
+      const oldPayments = initial.expense_payments || []
+      if (oldPayments.length > 1) await supabase.from('expense_payments').delete().eq('expense_id', initial.id)
+      const { data: payRows, error: payErr } =
+        oldPayments.length === 1
+          ? await supabase
+              .from('expense_payments')
+              .update({ amount: total })
+              .eq('id', oldPayments[0].id)
+              .select('id, user_id, amount')
+          : await supabase
+              .from('expense_payments')
+              .insert([{ expense_id: initial.id, user_id: payerId, amount: total }])
+              .select('id, user_id, amount')
 
       const { error: partErr } = await supabase.from('expense_participants').insert(
         shares.map((s) => ({

@@ -1,6 +1,5 @@
 import type {
   BalancePair,
-  ExpenseRepayment,
   GroupExpense,
   MemberBalance,
   PersonPairBalance,
@@ -11,14 +10,6 @@ import { roundMoney } from './utils'
 
 function pairKey(a: string, b: string) {
   return a < b ? `${a}|${b}` : `${b}|${a}`
-}
-
-function addOwes(ledger: Map<string, number>, debtor: string, creditor: string, amount: number) {
-  if (debtor === creditor || amount <= 0.001) return
-  const key = pairKey(debtor, creditor)
-  const cur = ledger.get(key) || 0
-  if (debtor < creditor) ledger.set(key, roundMoney(cur + amount))
-  else ledger.set(key, roundMoney(cur - amount))
 }
 
 /** Remaining each participant still owes on one expense (after fronting + repayments) */
@@ -50,55 +41,211 @@ export function payerStillOwed(exp: GroupExpense, userId: string): number {
   return roundMoney(Math.max(0, fronted - share - received))
 }
 
-export function buildPairwiseLedger(
-  expenses: GroupExpense[],
-  settlements: Settlement[],
-  repayments: ExpenseRepayment[] = []
-): Map<string, number> {
-  const ledger = new Map<string, number>()
+interface OpenDebt {
+  expenseId: string
+  from: string
+  to: string
+  amount: number
+}
 
-  for (const exp of expenses) {
-    const payments = exp.expense_payments || []
-    const parts = exp.expense_participants || []
-    const expRepay = exp.expense_repayments || repayments.filter((r) => r.expense_id === exp.id)
-    const totalPaid = payments.reduce((s, p) => s + Number(p.amount), 0) || Number(exp.amount)
-    if (!payments.length || !parts.length) continue
+export interface ResolvedGroup {
+  /** Net open amount per pair, keyed by pairKey */
+  ledger: Map<string, number>
+  /** Expenses with settle-up payments applied, so each split shows what is really still due */
+  expenses: GroupExpense[]
+}
 
-    for (const part of parts) {
-      const share = Number(part.share_amount)
-      if (share <= 0) continue
-      const selfPaid = Number(payments.find((p) => p.user_id === part.user_id)?.amount || 0)
-      const selfRepaid = expRepay
-        .filter((r) => r.from_user_id === part.user_id)
-        .reduce((s, r) => s + Number(r.amount), 0)
-      const stillOwes = roundMoney(share - selfPaid - selfRepaid)
-      if (stillOwes <= 0.001) continue
+/** What each participant still owes each payer on one expense (after "Mark paid") */
+function openDebtsFor(exp: GroupExpense): OpenDebt[] {
+  const payments = exp.expense_payments || []
+  const parts = exp.expense_participants || []
+  const repayments = exp.expense_repayments || []
+  const out: OpenDebt[] = []
 
-      const creditors = payments
-        .filter((p) => p.user_id !== part.user_id)
-        .map((p) => {
-          const theirShare = Number(parts.find((x) => x.user_id === p.user_id)?.share_amount || 0)
-          const received = expRepay
-            .filter((r) => r.to_user_id === p.user_id)
-            .reduce((s, r) => s + Number(r.amount), 0)
-          const credit = roundMoney(Number(p.amount) - theirShare - received)
-          return { userId: p.user_id, credit: credit > 0 ? credit : Number(p.amount) }
-        })
-        .filter((c) => c.credit > 0)
+  for (const part of parts) {
+    const stillOwes = participantRemaining(exp, part.user_id)
+    if (stillOwes <= 0.001) continue
 
-      const creditSum = creditors.reduce((s, c) => s + c.credit, 0) || totalPaid
-      for (const c of creditors) {
-        addOwes(ledger, part.user_id, c.userId, roundMoney(stillOwes * (c.credit / creditSum)))
+    const creditors = payments
+      .filter((p) => p.user_id !== part.user_id)
+      .map((p) => {
+        const theirShare = Number(parts.find((x) => x.user_id === p.user_id)?.share_amount || 0)
+        const received = repayments
+          .filter((r) => r.to_user_id === p.user_id)
+          .reduce((s, r) => s + Number(r.amount), 0)
+        const credit = roundMoney(Number(p.amount) - theirShare - received)
+        return { userId: p.user_id, credit: credit > 0 ? credit : Number(p.amount) }
+      })
+      .filter((c) => c.credit > 0)
+
+    const creditSum = creditors.reduce((s, c) => s + c.credit, 0)
+    let left = stillOwes
+    creditors.forEach((c, i) => {
+      const amount = i === creditors.length - 1 ? left : roundMoney(stillOwes * (c.credit / creditSum))
+      left = roundMoney(left - amount)
+      if (amount > 0) out.push({ expenseId: exp.id, from: part.user_id, to: c.userId, amount })
+    })
+  }
+  return out
+}
+
+/**
+ * Walks splits and settle-up payments in the order they were recorded.
+ * A settle-up clears the oldest open splits between those two people. Anything paid beyond that is kept
+ * as credit, and a credit that only closes a loop (A paid C, A owes B, B owes C) clears the whole loop.
+ */
+export function resolveGroup(expenses: GroupExpense[], settlements: Settlement[]): ResolvedGroup {
+  let open: OpenDebt[] = []
+  const covered: OpenDebt[] = []
+  const credits = new Map<string, number>() // "holder|ower" => ower owes holder
+  const people = new Set<string>()
+
+  const creditOf = (holder: string, ower: string) => credits.get(`${holder}|${ower}`) || 0
+  const addCredit = (holder: string, ower: string, amount: number) => {
+    const next = roundMoney(creditOf(holder, ower) + amount)
+    if (next > 0.001) credits.set(`${holder}|${ower}`, next)
+    else credits.delete(`${holder}|${ower}`)
+  }
+  // Running totals of `open` per direction, so large groups stay fast
+  const totals = new Map<string, number>()
+  const openTotal = (from: string, to: string) => totals.get(`${from}|${to}`) || 0
+  const addOpen = (from: string, to: string, amount: number) =>
+    totals.set(`${from}|${to}`, roundMoney(openTotal(from, to) + amount))
+  const net = (from: string, to: string) =>
+    roundMoney(openTotal(from, to) - openTotal(to, from) + creditOf(to, from) - creditOf(from, to))
+
+  /** Clears up to `amount` of from→to splits, oldest first. Returns what was not used. */
+  const consume = (from: string, to: string, amount: number) => {
+    let left = amount
+    for (const d of open) {
+      if (left <= 0.001) break
+      if (d.from !== from || d.to !== to) continue
+      const use = roundMoney(Math.min(d.amount, left))
+      d.amount = roundMoney(d.amount - use)
+      left = roundMoney(left - use)
+      covered.push({ ...d, amount: use })
+    }
+    if (left !== amount) {
+      addOpen(from, to, roundMoney(left - amount))
+      open = open.filter((d) => d.amount > 0.001)
+    }
+    return left
+  }
+
+  const pay = (from: string, to: string, amount: number) => {
+    // Settling up settles the net, so splits owed in both directions cancel first
+    const mutual = Math.min(openTotal(from, to), openTotal(to, from))
+    if (mutual > 0) {
+      consume(from, to, mutual)
+      consume(to, from, mutual)
+    }
+    const owedAsCredit = Math.min(creditOf(to, from), amount)
+    if (owedAsCredit > 0) addCredit(to, from, -owedAsCredit)
+    const left = consume(from, to, roundMoney(amount - owedAsCredit))
+    if (left > 0.001) addCredit(from, to, left)
+  }
+
+  const findPath = (start: string, end: string): string[] | null => {
+    const prev = new Map<string, string>()
+    const queue = [start]
+    const seen = new Set(queue)
+    while (queue.length) {
+      const cur = queue.shift()!
+      for (const next of people) {
+        if (seen.has(next) || net(cur, next) <= 0.001) continue
+        seen.add(next)
+        prev.set(next, cur)
+        if (next === end) {
+          const path = [end]
+          while (path[0] !== start) path.unshift(prev.get(path[0])!)
+          return path
+        }
+        queue.push(next)
       }
+    }
+    return null
+  }
+
+  const clearLoops = () => {
+    for (let guard = 0; guard < 500; guard++) {
+      let changed = false
+      for (const [key, credit] of [...credits]) {
+        const [holder, ower] = key.split('|')
+        const path = findPath(holder, ower)
+        if (!path) continue
+        let amount = credit
+        for (let i = 0; i < path.length - 1; i++) amount = Math.min(amount, net(path[i], path[i + 1]))
+        addCredit(holder, ower, -amount)
+        for (let i = 0; i < path.length - 1; i++) pay(path[i], path[i + 1], amount)
+        changed = true
+        break
+      }
+      if (!changed) return
     }
   }
 
-  // Explicit repayments already reduced stillOwes above; also apply standalone settlements
-  for (const s of settlements) {
-    addOwes(ledger, s.to_user_id, s.from_user_id, Number(s.amount))
+  const time = (v?: string) => (v ? Date.parse(v) || 0 : 0)
+  const events = [
+    ...expenses.map((exp) => ({ at: time(exp.created_at), exp, settlement: null as Settlement | null })),
+    ...settlements.map((settlement) => ({ at: time(settlement.created_at), exp: null as GroupExpense | null, settlement })),
+  ].sort((a, b) => a.at - b.at || (a.exp ? 0 : 1) - (b.exp ? 0 : 1))
+
+  for (const ev of events) {
+    if (ev.exp) {
+      for (const debt of openDebtsFor(ev.exp)) {
+        people.add(debt.from)
+        people.add(debt.to)
+        open.push(debt)
+        addOpen(debt.from, debt.to, debt.amount)
+        const prepaid = Math.min(creditOf(debt.from, debt.to), debt.amount)
+        if (prepaid > 0) {
+          addCredit(debt.from, debt.to, -prepaid)
+          consume(debt.from, debt.to, prepaid)
+        }
+      }
+    } else if (ev.settlement) {
+      people.add(ev.settlement.from_user_id)
+      people.add(ev.settlement.to_user_id)
+      pay(ev.settlement.from_user_id, ev.settlement.to_user_id, Number(ev.settlement.amount))
+    }
+    if (credits.size) clearLoops()
   }
 
-  return ledger
+  const ledger = new Map<string, number>()
+  for (const a of people) {
+    for (const b of people) {
+      if (a < b) ledger.set(pairKey(a, b), net(a, b))
+    }
+  }
+
+  const byExpense = new Map<string, OpenDebt[]>()
+  for (const c of covered) byExpense.set(c.expenseId, [...(byExpense.get(c.expenseId) || []), c])
+
+  return {
+    ledger,
+    expenses: expenses.map((exp) => {
+      const extra = byExpense.get(exp.id)
+      if (!extra) return exp
+      return {
+        ...exp,
+        expense_repayments: [
+          ...(exp.expense_repayments || []),
+          ...extra.map((c, i) => ({
+            id: `settled-${exp.id}-${i}`,
+            expense_id: exp.id,
+            group_id: exp.group_id,
+            from_user_id: c.from,
+            to_user_id: c.to,
+            amount: c.amount,
+            payment_date: exp.expense_date,
+            notes: null,
+            created_by: c.from,
+            created_at: exp.created_at,
+          })),
+        ],
+      }
+    }),
+  }
 }
 
 export function amountOwedBetween(ledger: Map<string, number>, from: string, to: string): number {
@@ -112,11 +259,8 @@ export function amountOwedBetween(ledger: Map<string, number>, from: string, to:
 export function computeMyPairBalances(
   myId: string,
   members: { user_id: string; name: string; avatarUrl?: string | null }[],
-  expenses: GroupExpense[],
-  settlements: Settlement[]
+  { ledger, expenses }: ResolvedGroup
 ): PersonPairBalance[] {
-  const ledger = buildPairwiseLedger(expenses, settlements)
-
   return members
     .filter((m) => m.user_id !== myId)
     .map((m) => {

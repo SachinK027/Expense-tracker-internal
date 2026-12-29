@@ -62,6 +62,7 @@ export function SettlementForm({ groupId, groupName, members, prefill, onDone }:
     }
     try {
       await syncTransfer({
+        currentUserId: user.id,
         fromUserId: fromId,
         toUserId: toId,
         amount: amt,

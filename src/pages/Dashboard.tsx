@@ -10,6 +10,7 @@ import { format, parseISO, startOfMonth, eachDayOfInterval, endOfMonth, subDays 
 import { supabase } from '@/lib/supabase'
 import { useAuth } from '@/contexts/AuthContext'
 import { computeGroupBalances, computeTiffinBalances, sumIOwe, sumOwedToMe } from '@/lib/calculations'
+import { fetchAllRows } from '@/lib/fetchAll'
 import { formatCurrency, formatDate } from '@/lib/utils'
 import type { GroupExpense, PersonalTransaction, Settlement, TiffinMeal, TiffinSettlement } from '@/types/database'
 import { StatCard } from '@/components/ui/StatCard'
@@ -47,8 +48,12 @@ export function Dashboard() {
     for (const gm of gMem || []) {
       const [{ data: members }, { data: expenses }, { data: settlements }, { data: group }] = await Promise.all([
         supabase.from('group_members').select('user_id, profiles(full_name, email)').eq('group_id', gm.group_id),
-        supabase.from('group_expenses').select('*, expense_payments(*), expense_participants(*)').eq('group_id', gm.group_id),
-        supabase.from('settlements').select('*').eq('group_id', gm.group_id),
+        fetchAllRows<GroupExpense>((from, to) =>
+          supabase.from('group_expenses').select('*, expense_payments(*), expense_participants(*), expense_repayments(*)').eq('group_id', gm.group_id).order('id').range(from, to)
+        ),
+        fetchAllRows<Settlement>((from, to) =>
+          supabase.from('settlements').select('*').eq('group_id', gm.group_id).order('id').range(from, to)
+        ),
         supabase.from('expense_groups').select('name').eq('id', gm.group_id).single(),
       ])
       const list = (members || []).map((m) => ({
@@ -57,7 +62,7 @@ export function Dashboard() {
           || (m.profiles as { email?: string } | null)?.email
           || 'Member',
       }))
-      const bals = computeGroupBalances(list, (expenses as GroupExpense[]) || [], (settlements as Settlement[]) || [])
+      const bals = computeGroupBalances(list, expenses, settlements)
       gOwed += sumOwedToMe(bals, user.id)
       gOwe += sumIOwe(bals, user.id)
       const mine = bals.find((b) => b.userId === user.id)
@@ -77,8 +82,12 @@ export function Dashboard() {
     for (const tm of tMem || []) {
       const [{ data: members }, { data: meals }, { data: settlements }, { data: tg }] = await Promise.all([
         supabase.from('tiffin_members').select('user_id, profiles(full_name, email)').eq('tiffin_group_id', tm.tiffin_group_id).eq('is_active', true),
-        supabase.from('tiffin_meals').select('*, tiffin_attendance(*), tiffin_contributions(*)').eq('tiffin_group_id', tm.tiffin_group_id),
-        supabase.from('tiffin_settlements').select('*').eq('tiffin_group_id', tm.tiffin_group_id),
+        fetchAllRows<TiffinMeal>((from, to) =>
+          supabase.from('tiffin_meals').select('*, tiffin_attendance(*), tiffin_contributions(*)').eq('tiffin_group_id', tm.tiffin_group_id).order('id').range(from, to)
+        ),
+        fetchAllRows<TiffinSettlement>((from, to) =>
+          supabase.from('tiffin_settlements').select('*').eq('tiffin_group_id', tm.tiffin_group_id).order('id').range(from, to)
+        ),
         supabase.from('tiffin_groups').select('name').eq('id', tm.tiffin_group_id).single(),
       ])
       const list = (members || []).map((m) => ({
@@ -87,11 +96,7 @@ export function Dashboard() {
           || (m.profiles as { email?: string } | null)?.email
           || 'Member',
       }))
-      const bals = computeTiffinBalances(
-        list,
-        (meals as TiffinMeal[]) || [],
-        (settlements as TiffinSettlement[]) || []
-      )
+      const bals = computeTiffinBalances(list, meals, settlements)
       tOwed += sumOwedToMe(bals, user.id)
       tOwe += sumIOwe(bals, user.id)
       const mine = bals.find((b) => b.userId === user.id)

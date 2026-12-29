@@ -61,11 +61,10 @@ async function upsertLinkedTx(opts: {
     source_id: opts.sourceId,
   }
 
-  if (existing?.id) {
-    await supabase.from('personal_transactions').update(payload).eq('id', existing.id)
-  } else {
-    await supabase.from('personal_transactions').insert(payload)
-  }
+  const { error } = existing?.id
+    ? await supabase.from('personal_transactions').update(payload).eq('id', existing.id)
+    : await supabase.from('personal_transactions').insert(payload)
+  if (error) throw error
 }
 
 /** When I front money for a group expense → personal expense (outgoing) */
@@ -88,8 +87,12 @@ export async function syncFrontedPayment(opts: {
   })
 }
 
-/** When someone pays toward an expense / settle: payer = expense, receiver = income */
+/**
+ * When someone pays toward an expense / settle: payer = expense, receiver = income.
+ * A user can only write their own personal records; the other side is added by a database trigger (migration 005).
+ */
 export async function syncTransfer(opts: {
+  currentUserId: string
   fromUserId: string
   toUserId: string
   amount: number
@@ -98,24 +101,15 @@ export async function syncTransfer(opts: {
   sourceType: 'group_repayment' | 'group_settlement'
   sourceId: string
 }) {
-  await Promise.all([
-    upsertLinkedTx({
-      userId: opts.fromUserId,
-      type: 'expense',
-      amount: opts.amount,
-      date: opts.date,
-      notes: opts.note,
-      sourceType: opts.sourceType,
-      sourceId: `${opts.sourceId}:from`,
-    }),
-    upsertLinkedTx({
-      userId: opts.toUserId,
-      type: 'income',
-      amount: opts.amount,
-      date: opts.date,
-      notes: opts.note,
-      sourceType: opts.sourceType,
-      sourceId: `${opts.sourceId}:to`,
-    }),
-  ])
+  const isPayer = opts.currentUserId === opts.fromUserId
+  if (!isPayer && opts.currentUserId !== opts.toUserId) return
+  await upsertLinkedTx({
+    userId: opts.currentUserId,
+    type: isPayer ? 'expense' : 'income',
+    amount: opts.amount,
+    date: opts.date,
+    notes: opts.note,
+    sourceType: opts.sourceType,
+    sourceId: opts.sourceId,
+  })
 }

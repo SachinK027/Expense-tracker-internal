@@ -81,6 +81,7 @@ export function MarkPaidForm({ expense, members, groupName, onDone }: Props) {
 
     try {
       await syncTransfer({
+        currentUserId: user.id,
         fromUserId: fromId,
         toUserId: toId,
         amount: amt,

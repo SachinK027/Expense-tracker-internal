@@ -8,6 +8,7 @@ import { format, parseISO } from 'date-fns'
 import { supabase } from '@/lib/supabase'
 import { useAuth } from '@/contexts/AuthContext'
 import { computeTiffinBalances, suggestSettlements, sumIOwe, sumOwedToMe } from '@/lib/calculations'
+import { fetchAllRows } from '@/lib/fetchAll'
 import { formatCurrency, formatDate, inviteLink, todayISO, cn } from '@/lib/utils'
 import type { TiffinGroup, TiffinMeal, TiffinMember, TiffinSettlement } from '@/types/database'
 import { PageLoader } from '@/components/ui/Loading'
@@ -37,21 +38,37 @@ export function TiffinDetail() {
   const load = useCallback(async () => {
     if (!id) return
     setLoading(true)
-    const [{ data: g }, { data: mem }, { data: mealData }, { data: set }] = await Promise.all([
+    const [{ data: g }, { data: mem }, mealRes, setRes] = await Promise.all([
       supabase.from('tiffin_groups').select('*').eq('id', id).single(),
       supabase.from('tiffin_members').select('*, profiles(*)').eq('tiffin_group_id', id).eq('is_active', true),
-      supabase
-        .from('tiffin_meals')
-        .select('*, tiffin_attendance(*), tiffin_contributions(*)')
-        .eq('tiffin_group_id', id)
-        .order('meal_date', { ascending: false })
-        .limit(120),
-      supabase.from('tiffin_settlements').select('*').eq('tiffin_group_id', id).order('settlement_date', { ascending: false }),
+      // Balances count every settlement, so every meal must be loaded too
+      fetchAllRows<TiffinMeal>((from, to) =>
+        supabase
+          .from('tiffin_meals')
+          .select('*, tiffin_attendance(*), tiffin_contributions(*)')
+          .eq('tiffin_group_id', id)
+          .order('meal_date', { ascending: false })
+          .order('id')
+          .range(from, to)
+      ),
+      fetchAllRows<TiffinSettlement>((from, to) =>
+        supabase
+          .from('tiffin_settlements')
+          .select('*')
+          .eq('tiffin_group_id', id)
+          .order('settlement_date', { ascending: false })
+          .order('id')
+          .range(from, to)
+      ),
     ])
     setGroup(g as TiffinGroup | null)
     setMembers((mem as TiffinMember[]) || [])
-    setMeals((mealData as TiffinMeal[]) || [])
-    setSettlements((set as TiffinSettlement[]) || [])
+    if (mealRes.error || setRes.error) {
+      toast.error('Could not load all meals. Please refresh.')
+    } else {
+      setMeals(mealRes.data)
+      setSettlements(setRes.data)
+    }
     setLoading(false)
   }, [id])
 
@@ -291,25 +308,22 @@ export function TiffinDetail() {
         <div className="space-y-4">
           <div className="grid gap-3 sm:grid-cols-2">
             {(['lunch', 'dinner'] as const).map((type) => {
-              const meal = todayMeals.find((m) => m.meal_type === type)
+              const list = todayMeals.filter((m) => m.meal_type === type)
               return (
                 <div key={type} className="card p-5">
                   <div className="flex items-center justify-between mb-3">
                     <h3 className="font-display font-semibold capitalize">{type} today</h3>
-                    {!meal && (
-                      <button
-                        type="button"
-                        className="text-xs font-semibold text-orange-700 dark:text-orange-300"
-                        onClick={() => { setMealType(type); setMealOpen(true) }}
-                      >
-                        Record
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      className="text-xs font-semibold text-orange-700 dark:text-orange-300"
+                      onClick={() => { setMealType(type); setMealOpen(true) }}
+                    >
+                      {list.length ? 'Add another' : 'Record'}
+                    </button>
                   </div>
-                  {!meal ? (
-                    <p className="text-sm text-slate-500">Not recorded</p>
-                  ) : (
-                    <div className="space-y-1.5 text-sm">
+                  {list.length === 0 && <p className="text-sm text-slate-500">Not recorded</p>}
+                  {list.map((meal) => (
+                    <div key={meal.id} className="space-y-1.5 text-sm [&+&]:mt-3 [&+&]:border-t [&+&]:border-slate-100 dark:[&+&]:border-slate-800 [&+&]:pt-3">
                       <p>
                         Cost{' '}
                         <strong>
@@ -339,7 +353,7 @@ export function TiffinDetail() {
                         </button>
                       )}
                     </div>
-                  )}
+                  ))}
                 </div>
               )
             })}

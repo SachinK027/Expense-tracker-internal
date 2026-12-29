@@ -8,12 +8,12 @@ import { format, parseISO, isSameDay } from 'date-fns'
 import { supabase } from '@/lib/supabase'
 import { useAuth } from '@/contexts/AuthContext'
 import {
-  computeGroupBalances,
   computeMyPairBalances,
   expenseStatusForUser,
   participantRemaining,
-  suggestSettlements,
+  resolveGroup,
 } from '@/lib/calculations'
+import { fetchAllRows } from '@/lib/fetchAll'
 import { formatCurrency, inviteLink, cn } from '@/lib/utils'
 import type { ExpenseGroup, GroupExpense, GroupMember, PersonPairBalance, Settlement } from '@/types/database'
 import { PageLoader } from '@/components/ui/Loading'
@@ -45,30 +45,37 @@ export function GroupDetail() {
   const load = useCallback(async () => {
     if (!id) return
     setLoading(true)
-    const [{ data: g }, { data: mem }, expRes, { data: set }] = await Promise.all([
+    const [{ data: g }, { data: mem }, expRes, setRes] = await Promise.all([
       supabase.from('expense_groups').select('*').eq('id', id).single(),
       supabase.from('group_members').select('*, profiles(*)').eq('group_id', id),
-      supabase
-        .from('group_expenses')
-        .select('*, expense_payments(*), expense_participants(*), expense_repayments(*)')
-        .eq('group_id', id)
-        .order('created_at', { ascending: false }),
-      supabase.from('settlements').select('*').eq('group_id', id).order('created_at', { ascending: false }),
+      fetchAllRows<GroupExpense>((from, to) =>
+        supabase
+          .from('group_expenses')
+          .select('*, expense_payments(*), expense_participants(*), expense_repayments(*)')
+          .eq('group_id', id)
+          .order('created_at', { ascending: false })
+          .order('id')
+          .range(from, to)
+      ),
+      fetchAllRows<Settlement>((from, to) =>
+        supabase
+          .from('settlements')
+          .select('*')
+          .eq('group_id', id)
+          .order('created_at', { ascending: false })
+          .order('id')
+          .range(from, to)
+      ),
     ])
     setGroup(g as ExpenseGroup | null)
     setMembers((mem as GroupMember[]) || [])
-
-    let expRows = expRes.data as GroupExpense[] | null
-    if (expRes.error) {
-      const { data: exp2 } = await supabase
-        .from('group_expenses')
-        .select('*, expense_payments(*), expense_participants(*)')
-        .eq('group_id', id)
-        .order('created_at', { ascending: false })
-      expRows = exp2 as GroupExpense[] | null
+    if (expRes.error || setRes.error) {
+      // Never show balances worked out from partial data
+      toast.error('Could not load all splits. Please refresh.')
+    } else {
+      setExpenses(expRes.data.map((e) => ({ ...e, expense_repayments: e.expense_repayments || [] })))
+      setSettlements(setRes.data)
     }
-    setExpenses((expRows || []).map((e) => ({ ...e, expense_repayments: e.expense_repayments || [] })))
-    setSettlements((set as Settlement[]) || [])
     setLoading(false)
   }, [id])
 
@@ -100,15 +107,13 @@ export function GroupDetail() {
     [members]
   )
 
-  const balances = useMemo(
-    () => computeGroupBalances(memberMeta, expenses, settlements),
-    [memberMeta, expenses, settlements]
-  )
+  /** Splits with settle-up payments applied. Use `expenses` only when editing the saved record. */
+  const resolved = useMemo(() => resolveGroup(expenses, settlements), [expenses, settlements])
 
   const pairs = useMemo(() => {
     if (!user) return []
-    return computeMyPairBalances(user.id, memberMeta, expenses, settlements)
-  }, [user, memberMeta, expenses, settlements])
+    return computeMyPairBalances(user.id, memberMeta, resolved)
+  }, [user, memberMeta, resolved])
 
   const owedByYou = pairs.filter((p) => p.net < -0.01)
   const owedToYou = pairs.filter((p) => p.net > 0.01)
@@ -116,11 +121,18 @@ export function GroupDetail() {
   const totalOwedByYou = owedByYou.reduce((s, p) => s + Math.abs(p.net), 0)
   const totalOwedToYou = owedToYou.reduce((s, p) => s + p.net, 0)
   const nameOf = (uid: string) => memberMeta.find((m) => m.user_id === uid)?.name || 'Someone'
-  const suggestions = useMemo(() => suggestSettlements(balances), [balances])
+  // Same numbers as "You owe" / "Owed to you", and only this user's own payments
+  const suggestions = user
+    ? [...owedByYou, ...owedToYou].map((p) => ({
+        from: p.net < 0 ? user.id : p.userId,
+        to: p.net < 0 ? p.userId : user.id,
+        amount: Math.abs(p.net),
+      }))
+    : []
 
   const requestFeed = useMemo(
-    () => [...expenses].sort((a, b) => +parseISO(b.created_at || b.expense_date) - +parseISO(a.created_at || a.expense_date)),
-    [expenses]
+    () => [...resolved.expenses].sort((a, b) => +parseISO(b.created_at || b.expense_date) - +parseISO(a.created_at || a.expense_date)),
+    [resolved]
   )
 
   const copyInvite = async () => {
@@ -313,7 +325,7 @@ export function GroupDetail() {
                     nameOf={nameOf}
                     members={memberMeta}
                     onMarkPaid={() => setMarkPaidExpense(expense)}
-                    onEdit={() => setEditingExpense(expense)}
+                    onEdit={() => setEditingExpense(expenses.find((e) => e.id === expense.id) || null)}
                   />
                 </div>
               )
@@ -348,7 +360,7 @@ export function GroupDetail() {
                     </tr>
                   </thead>
                   <tbody>
-                    {expenses.map((e) => {
+                    {resolved.expenses.map((e) => {
                       const involved = isInvolvedInExpense(e, user!.id)
                       const st = expenseStatusForUser(e, user!.id)
                       return (
@@ -444,7 +456,7 @@ export function GroupDetail() {
         {suggestions.length > 0 && !settlePrefill && (
           <div className="mb-4 rounded-2xl border border-brand-100 dark:border-brand-900 bg-brand-50/50 dark:bg-brand-950/30 p-3 space-y-1">
             <p className="text-xs font-semibold uppercase tracking-wide text-brand-700 dark:text-brand-300 mb-2">Suggested</p>
-            {suggestions.slice(0, 4).map((s, i) => (
+            {suggestions.map((s, i) => (
               <button
                 key={i}
                 type="button"
@@ -481,7 +493,7 @@ export function GroupDetail() {
         {person && user && (
           <PersonSheet
             person={person}
-            expenses={expenses.filter((e) => person.relatedExpenseIds.includes(e.id))}
+            expenses={resolved.expenses.filter((e) => person.relatedExpenseIds.includes(e.id))}
             myId={user.id}
             onSettle={() => { openSettleFor(person); setPerson(null) }}
             onMarkPaid={(e) => { setPerson(null); setMarkPaidExpense(e) }}
@@ -712,9 +724,11 @@ function PersonSheet({
                     <p className="font-medium truncate">{e.title}</p>
                     <StatusChip kind={st.kind} amount={st.amount} label={st.label} />
                   </div>
-                  <button type="button" className="btn-secondary !rounded-full !py-1.5 !px-3 !text-xs shrink-0" onClick={() => onMarkPaid(e)}>
-                    Mark paid
-                  </button>
+                  {st.kind === 'owe' && (
+                    <button type="button" className="btn-secondary !rounded-full !py-1.5 !px-3 !text-xs shrink-0" onClick={() => onMarkPaid(e)}>
+                      Mark paid
+                    </button>
+                  )}
                 </li>
               )
             })}

@@ -187,28 +187,26 @@ export function MealForm({ group, members, mealType, initial, onDone }: Props) {
 
     const { data: meal, error } = await supabase
       .from('tiffin_meals')
-      .upsert(
-        {
-          tiffin_group_id: group.id,
-          meal_date: date,
-          meal_type: type,
-          total_cost: cost,
-          notes: notes.trim() || null,
-          created_by: user.id,
-        },
-        { onConflict: 'tiffin_group_id,meal_date,meal_type' }
-      )
+      .insert({
+        tiffin_group_id: group.id,
+        meal_date: date,
+        meal_type: type,
+        total_cost: cost,
+        notes: notes.trim() || null,
+        created_by: user.id,
+      })
       .select()
       .single()
 
     if (error || !meal) {
       setSaving(false)
-      toast.error(error?.message || 'Could not save (duplicate meal?)')
+      toast.error(
+        error?.code === '23505'
+          ? `A ${type} is already saved for this date, so nothing was changed. Run migration 005 in Supabase to allow more than one.`
+          : error?.message || 'Could not save'
+      )
       return
     }
-
-    await supabase.from('tiffin_attendance').delete().eq('meal_id', meal.id)
-    await supabase.from('tiffin_contributions').delete().eq('meal_id', meal.id)
 
     const { error: attErr } = await supabase
       .from('tiffin_attendance')
@@ -220,6 +218,8 @@ export function MealForm({ group, members, mealType, initial, onDone }: Props) {
       .single()
 
     if (attErr || cErr) {
+      // Don't leave a half-saved meal behind
+      await supabase.from('tiffin_meals').delete().eq('id', meal.id)
       setSaving(false)
       toast.error(attErr?.message || cErr?.message || 'Error')
       return
