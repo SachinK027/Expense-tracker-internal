@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
 import type { Session, User } from '@supabase/supabase-js'
 import { supabase } from '@/lib/supabase'
+import { disablePush } from '@/lib/push'
 import type { Profile } from '@/types/database'
 
 interface AuthContextValue {
@@ -98,6 +99,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   const signOut = async () => {
+    // Stop this phone showing the old user's notifications; never block logout
+    await disablePush({ remember: true }).catch((err) => console.error('push', err))
     await supabase.auth.signOut()
     setProfile(null)
   }

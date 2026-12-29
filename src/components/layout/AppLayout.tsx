@@ -1,12 +1,22 @@
-import { useState } from 'react'
-import { Outlet } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { Outlet, useLocation } from 'react-router-dom'
 import { Menu, Moon, Sun } from 'lucide-react'
 import { Sidebar } from './Sidebar'
 import { useTheme } from '@/contexts/ThemeContext'
+import { useAuth } from '@/contexts/AuthContext'
+import { PushPrompt } from '@/components/PushPrompt'
+import { resumePush } from '@/lib/push'
 
 export function AppLayout() {
   const [open, setOpen] = useState(false)
   const { resolved, setTheme } = useTheme()
+  const { user } = useAuth()
+  const { pathname } = useLocation()
+  const userId = user?.id
+
+  useEffect(() => {
+    if (userId) resumePush().catch((err) => console.error('push', err))
+  }, [userId])
 
   return (
     <div className="flex min-h-screen bg-surface-muted dark:bg-surface-dark">
@@ -27,6 +37,7 @@ export function AppLayout() {
           </button>
         </header>
         <main className="flex-1 p-4 sm:p-6 lg:p-8">
+          {pathname !== '/notifications' && <PushPrompt banner />}
           <Outlet />
         </main>
       </div>

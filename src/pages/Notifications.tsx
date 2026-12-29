@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { Bell, CheckCheck } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { supabase } from '@/lib/supabase'
@@ -7,6 +8,7 @@ import { formatDate } from '@/lib/utils'
 import type { Notification } from '@/types/database'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { PageLoader } from '@/components/ui/Loading'
+import { PushPrompt } from '@/components/PushPrompt'
 
 export function Notifications() {
   const { user } = useAuth()
@@ -62,7 +64,7 @@ export function Notifications() {
       <div className="flex items-center justify-between gap-3">
         <div>
           <h1 className="page-title">Notifications</h1>
-          <p className="mt-1 text-sm text-slate-500">Invites, settlements and reminders</p>
+          <p className="mt-1 text-sm text-slate-500">New splits, tiffin and payments</p>
         </div>
         {items.some((n) => !n.is_read) && (
           <button type="button" className="btn-secondary" onClick={markAllRead}>
@@ -71,13 +73,15 @@ export function Notifications() {
         )}
       </div>
 
+      <PushPrompt />
+
       <div className="card overflow-hidden">
         {items.length === 0 ? (
           <EmptyState icon={Bell} title="No notifications" description="You're all caught up" />
         ) : (
           <div className="divide-y divide-slate-100 dark:divide-slate-800">
             {items.map((n) => (
-              <div key={n.id} className={`px-5 py-4 ${n.is_read ? '' : 'bg-brand-50/40 dark:bg-brand-950/20'}`}>
+              <Link key={n.id} to={n.link || '/notifications'} className={`block px-5 py-4 ${n.is_read ? '' : 'bg-brand-50/40 dark:bg-brand-950/20'}`}>
                 <div className="flex justify-between gap-3">
                   <div>
                     <p className="font-medium">{n.title}</p>
@@ -85,7 +89,7 @@ export function Notifications() {
                   </div>
                   <p className="text-xs text-slate-400 whitespace-nowrap">{formatDate(n.created_at, 'dd MMM · HH:mm')}</p>
                 </div>
-              </div>
+              </Link>
             ))}
           </div>
         )}
