@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { Moon, Plus, Sun } from 'lucide-react'
+import { HandCoins, Moon, Plus, Sun } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { supabase } from '@/lib/supabase'
 import { useAuth } from '@/contexts/AuthContext'
@@ -12,13 +12,14 @@ import type { TiffinGroup, TiffinMeal, TiffinMember, TiffinSettlement } from '@/
 import { PageLoader } from '@/components/ui/Loading'
 import { Modal } from '@/components/ui/Modal'
 import {
-  BalanceHero, KpiGrid, LedgerHeader, LedgerHistory, LedgerList, LedgerTabs, MemberAvatar, MobileActions, MonthPicker, Section, TextButton,
+  BalanceKpis, DueList, KpiGrid, LedgerHeader, LedgerHistory, LedgerList, LedgerTabs, MemberAvatar, MobileActions, MonthPicker, PageActions, Section, TextButton,
+  type DuePerson,
 } from '@/components/ledger/Ledger'
 import { MealForm } from './MealForm'
 import { MealSheet } from './MealSheet'
 import { TiffinSettlementForm } from './TiffinSettlementForm'
 
-type Tab = 'overview' | 'history' | 'members'
+type Tab = 'overview' | 'balances' | 'history' | 'members'
 
 export function TiffinDetail() {
   const { id } = useParams<{ id: string }>()
@@ -36,6 +37,7 @@ export function TiffinDetail() {
   const [settlePrefill, setSettlePrefill] = useState<{ fromId: string; toId: string; amount: number } | null>(null)
   const [mealType, setMealType] = useState<'lunch' | 'dinner'>('lunch')
   const [month, setMonth] = useState(currentMonth())
+  const [person, setPerson] = useState<DuePerson | null>(null)
 
   const load = useCallback(async () => {
     if (!id) return
@@ -108,6 +110,21 @@ export function TiffinDetail() {
     () => suggestions.filter((s) => s.from === myId || s.to === myId),
     [suggestions, myId]
   )
+  const mealsTogether = (otherId: string) =>
+    meals.filter((m) => {
+      const ids = new Set([
+        ...(m.tiffin_attendance || []).filter((a) => a.consumed).map((a) => a.user_id),
+        ...(m.tiffin_contributions || []).map((c) => c.user_id),
+      ])
+      return ids.has(myId) && ids.has(otherId)
+    }).length
+  const avatarOf = (uid: string) => members.find((m) => m.user_id === uid)?.profiles?.avatar_url
+  const youPay: DuePerson[] = mySuggestions
+    .filter((s) => s.from === myId)
+    .map((s) => ({ userId: s.to, name: nameOf(s.to), avatarUrl: avatarOf(s.to), amount: s.amount, count: mealsTogether(s.to) }))
+  const payYou: DuePerson[] = mySuggestions
+    .filter((s) => s.to === myId)
+    .map((s) => ({ userId: s.from, name: nameOf(s.from), avatarUrl: avatarOf(s.from), amount: s.amount, count: mealsTogether(s.from) }))
 
   const isInvolvedInMeal = (meal: TiffinMeal) => {
     if (!myId) return false
@@ -172,6 +189,7 @@ export function TiffinDetail() {
         note: iAte ? 'Your share' : involved ? 'You did not eat' : 'Not in this',
         tone: 'plain',
         onOpen: () => setOpenMealId(m.id),
+        people: [...new Set([...(m.tiffin_attendance || []).map((a) => a.user_id), ...(m.tiffin_contributions || []).map((c) => c.user_id)])],
       }
     })
     for (const s of settlements) {
@@ -188,6 +206,7 @@ export function TiffinDetail() {
         amount: mine ? Number(s.amount) : null,
         note: sent ? 'Sent' : mine ? 'Received' : 'Hidden',
         tone: mine && !sent ? 'get' : 'plain',
+        people: [s.from_user_id, s.to_user_id],
       })
     }
     return sortLedger(items)
@@ -257,17 +276,22 @@ export function TiffinDetail() {
         backTo="/tiffin" backLabel="All tiffin groups" name={group.name} description={group.description}
         memberCount={members.length} accent="orange" onInvite={copyInvite}
       />
-      <BalanceHero
-        owe={youOwe} owed={owedToYou}
-        oweTo={mySuggestions.filter((s) => s.from === myId).map((s) => nameOf(s.to))}
-        owedBy={mySuggestions.filter((s) => s.to === myId).map((s) => nameOf(s.from))}
-        accent="orange" addLabel="Add meal" onAdd={() => openAdd()} onSettle={openSettle}
-        desktopOnly={tab !== 'overview'}
+      <BalanceKpis
+        owe={youOwe}
+        owed={owedToYou}
+        oweHint={youPay.length ? `${youPay.length} ${youPay.length === 1 ? 'person' : 'people'}` : 'You owe nobody'}
+        owedHint={payYou.length ? `${payYou.length} ${payYou.length === 1 ? 'person' : 'people'}` : 'Nobody owes you'}
       />
+      <PageActions accent="orange" addLabel="Add meal" onAdd={() => openAdd()} onSettle={openSettle} />
       <LedgerTabs
         value={tab}
         onChange={setTab}
-        tabs={[{ key: 'overview', label: 'Overview' }, { key: 'history', label: 'History' }, { key: 'members', label: 'Members' }]}
+        tabs={[
+          { key: 'overview', label: 'Overview' },
+          { key: 'balances', label: 'Balances' },
+          { key: 'history', label: 'History' },
+          { key: 'members', label: 'Members' },
+        ]}
       />
 
       {tab === 'overview' && (
@@ -306,6 +330,29 @@ export function TiffinDetail() {
               <LedgerList items={recent} empty="No meals yet. When you buy tiffin, add the amount and who ate." />
             </Section>
           </div>
+        </div>
+      )}
+
+      {tab === 'balances' && (
+        <div className="space-y-6">
+          <Section title="Owed by you" hint="Who you should pay. Tap to see the meals and payments with them.">
+            <DueList
+              people={youPay}
+              tone="owe"
+              countLabel={(n) => (n === 1 ? '1 meal together' : `${n} meals together`)}
+              empty="You don't owe anyone"
+              onOpen={setPerson}
+            />
+          </Section>
+          <Section title="Owed to you" hint="Who should pay you. Tap to see the meals and payments with them.">
+            <DueList
+              people={payYou}
+              tone="get"
+              countLabel={(n) => (n === 1 ? '1 meal together' : `${n} meals together`)}
+              empty="Nobody owes you"
+              onOpen={setPerson}
+            />
+          </Section>
         </div>
       )}
 
@@ -372,6 +419,26 @@ export function TiffinDetail() {
         )}
       </Modal>
 
+      <Modal open={!!person} onClose={() => setPerson(null)} title={person?.name || 'Member'}>
+        {person && (
+          <TiffinPersonSheet
+            person={person}
+            direction={youPay.some((p) => p.userId === person.userId) ? 'owe' : 'get'}
+            history={history.filter((i) => i.mine && i.people?.includes(person.userId)).slice(0, 40).map((i) => ({
+              ...i,
+              onOpen: i.onOpen ? () => { setPerson(null); i.onOpen?.() } : undefined,
+            }))}
+            onSettle={() => {
+              const s = mySuggestions.find((x) => x.from === person.userId || x.to === person.userId)
+              setPerson(null)
+              if (s) prefillFrom(s)
+              else setSettlePrefill(null)
+              setSettleOpen(true)
+            }}
+          />
+        )}
+      </Modal>
+
       <Modal open={settleOpen} onClose={() => setSettleOpen(false)} title="Settle up">
         {mySuggestions.length > 1 && !settlePrefill && (
           <div className="mb-4 rounded-2xl border border-orange-200 bg-orange-50 p-3 text-sm dark:border-orange-900 dark:bg-orange-950/30">
@@ -392,6 +459,37 @@ export function TiffinDetail() {
           onDone={() => { setSettleOpen(false); setSettlePrefill(null); load() }}
         />
       </Modal>
+    </div>
+  )
+}
+
+function TiffinPersonSheet({ person, direction, history, onSettle }: {
+  person: DuePerson
+  direction: 'owe' | 'get'
+  history: LedgerItem[]
+  onSettle: () => void
+}) {
+  return (
+    <div className="space-y-5">
+      <div className="flex items-center gap-4">
+        <MemberAvatar name={person.name} url={person.avatarUrl} size="lg" />
+        <div>
+          <p className="text-sm text-slate-500 dark:text-slate-400">{direction === 'owe' ? 'You need to pay' : 'You will get'}</p>
+          <p className={`text-3xl font-bold tabular-nums ${direction === 'owe' ? 'text-rose-700 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'}`}>
+            {money(person.amount)}
+          </p>
+          <p className="text-xs text-slate-500">{person.count === 1 ? '1 meal together' : `${person.count} meals together`}</p>
+        </div>
+      </div>
+      <button type="button" className="btn-primary w-full !py-3" onClick={onSettle}>
+        <HandCoins className="h-4 w-4" /> Settle up with {person.name.split(' ')[0]}
+      </button>
+      <div>
+        <h3 className="mb-2 text-sm font-semibold">History with {person.name.split(' ')[0]}</h3>
+        <div className="overflow-hidden rounded-2xl border border-slate-100 dark:border-slate-800">
+          <LedgerList items={history} empty="No meals or payments together yet" />
+        </div>
+      </div>
     </div>
   )
 }

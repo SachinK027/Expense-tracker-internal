@@ -22,6 +22,8 @@ export interface LedgerItem {
   note: string
   tone: 'owe' | 'get' | 'plain'
   onOpen?: () => void
+  /** User ids involved, so a person's history can be filtered */
+  people?: string[]
 }
 
 const whole = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 })
@@ -69,8 +71,3 @@ export function filterLedger(items: LedgerItem[], month: string, filter: LedgerF
   )
 }
 
-/** "Chirag", "Chirag and Manish", "Chirag and 2 others" */
-export function nameList(names: string[]) {
-  if (names.length <= 2) return names.join(' and ')
-  return `${names[0]} and ${names.length - 1} others`
-}

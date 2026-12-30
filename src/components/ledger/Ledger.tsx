@@ -6,7 +6,7 @@ import {
 import { format, parseISO } from 'date-fns'
 import { Avatar } from '@/components/ui/Avatar'
 import {
-  currentMonth, filterLedger, money, monthLabel, nameList, shiftMonth,
+  currentMonth, filterLedger, money, monthLabel, shiftMonth,
   type LedgerFilter, type LedgerItem, type LedgerKind,
 } from '@/lib/ledger'
 import { cn } from '@/lib/utils'
@@ -67,55 +67,45 @@ export function LedgerHeader({
   )
 }
 
-export function BalanceHero({
-  owe, owed, oweTo, owedBy, accent, addLabel, onAdd, onSettle, desktopOnly,
-}: {
+/** Current balance, always on screen. Red is what you still owe; green is what you still get. */
+export function BalanceKpis({ owe, owed, oweHint, owedHint }: {
   owe: number
   owed: number
-  oweTo: string[]
-  owedBy: string[]
+  oweHint: string
+  owedHint: string
+}) {
+  return (
+    <dl className="grid grid-cols-2 gap-3">
+      <div className="card border-rose-100 p-4 dark:border-rose-900/40">
+        <dt className="text-sm font-medium text-rose-700 dark:text-rose-400">Owed by you</dt>
+        <dd className="mt-1 text-3xl font-bold tracking-tight tabular-nums text-rose-700 dark:text-rose-400">{money(owe)}</dd>
+        <dd className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{oweHint}</dd>
+      </div>
+      <div className="card border-emerald-100 p-4 dark:border-emerald-900/40">
+        <dt className="text-sm font-medium text-emerald-700 dark:text-emerald-400">Owed to you</dt>
+        <dd className="mt-1 text-3xl font-bold tracking-tight tabular-nums text-emerald-700 dark:text-emerald-400">{money(owed)}</dd>
+        <dd className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{owedHint}</dd>
+      </div>
+    </dl>
+  )
+}
+
+/** Desktop only: on phones the same actions stay at the bottom of the screen */
+export function PageActions({ accent, addLabel, onAdd, onSettle }: {
   accent: Accent
   addLabel: string
   onAdd: () => void
   onSettle: () => void
-  /** Leaves more room for the list on phones */
-  desktopOnly?: boolean
 }) {
-  const parts = [
-    ...(owe > 0.01 ? [{ label: 'You need to pay', amount: owe, who: oweTo.length ? `to ${nameList(oweTo)}` : '' }] : []),
-    ...(owed > 0.01 ? [{ label: 'You will get', amount: owed, who: owedBy.length ? `from ${nameList(owedBy)}` : '' }] : []),
-  ]
   return (
-    <section className={cn(
-      'flex-col gap-5 rounded-2xl p-5 text-white sm:p-6 lg:flex lg:flex-row lg:items-center lg:justify-between',
-      desktopOnly ? 'hidden' : 'flex',
-      accent === 'green' ? 'bg-brand-700 dark:bg-brand-800' : 'bg-orange-700 dark:bg-orange-800'
-    )}>
-      {parts.length === 0 ? (
-        <div>
-          <p className="text-2xl font-semibold">All settled</p>
-          <p className="mt-1 text-sm text-white/85">You don't owe anyone, and nobody owes you.</p>
-        </div>
-      ) : (
-        <div className="flex flex-wrap gap-x-10 gap-y-4">
-          {parts.map((p) => (
-            <div key={p.label} className="min-w-0">
-              <p className="text-sm font-medium text-white/85">{p.label}</p>
-              <p className="text-4xl font-bold tracking-tight tabular-nums">{money(p.amount)}</p>
-              <p className="mt-0.5 text-sm text-white/85">{p.who}</p>
-            </div>
-          ))}
-        </div>
-      )}
-      <div className="hidden gap-2 lg:flex">
-        <button type="button" onClick={onSettle} className="btn border border-white/40 text-white hover:bg-white/10">
-          <HandCoins className="h-4 w-4" /> Settle up
-        </button>
-        <button type="button" onClick={onAdd} className="btn bg-white text-slate-900 hover:bg-white/90">
-          <Plus className="h-4 w-4" /> {addLabel}
-        </button>
-      </div>
-    </section>
+    <div className="hidden justify-end gap-2 lg:flex">
+      <button type="button" onClick={onSettle} className="btn-secondary">
+        <HandCoins className="h-4 w-4" /> Settle up
+      </button>
+      <button type="button" onClick={onAdd} className={cn('btn', solid[accent])}>
+        <Plus className="h-4 w-4" /> {addLabel}
+      </button>
+    </div>
   )
 }
 
@@ -153,7 +143,7 @@ export function LedgerTabs<T extends string>({ tabs, value, onChange }: {
           aria-selected={value === t.key}
           onClick={() => onChange(t.key)}
           className={cn(
-            '-mb-px flex-1 border-b-2 px-3 py-3 text-sm font-semibold transition sm:flex-none sm:px-6',
+            '-mb-px flex-1 border-b-2 px-2 py-3 text-sm font-semibold transition sm:flex-none sm:px-5',
             value === t.key
               ? 'border-slate-900 text-slate-900 dark:border-white dark:text-white'
               : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
@@ -196,6 +186,47 @@ export function KpiGrid({ items }: { items: { label: string; value: string; hint
         </div>
       ))}
     </dl>
+  )
+}
+
+export interface DuePerson {
+  userId: string
+  name: string
+  avatarUrl?: string | null
+  amount: number
+  /** Unpaid splits for groups; meals together for tiffin */
+  count: number
+}
+
+/** People on one side of the balance. Tap a person to see the history with them. */
+export function DueList({ people, tone, countLabel, empty, onOpen }: {
+  people: DuePerson[]
+  tone: 'owe' | 'get'
+  countLabel: (n: number) => string
+  empty: string
+  onOpen: (p: DuePerson) => void
+}) {
+  if (people.length === 0) return <p className="px-4 py-6 text-center text-sm text-slate-500">{empty}</p>
+  return (
+    <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+      {people.map((p) => (
+        <li key={p.userId}>
+          <button type="button" onClick={() => onOpen(p)} className="flex w-full items-center gap-3 px-4 py-3 text-left transition hover:bg-slate-50 dark:hover:bg-slate-800/50">
+            <MemberAvatar name={p.name} url={p.avatarUrl} />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate font-medium">{p.name}</span>
+              <span className="text-sm text-slate-500 dark:text-slate-400">{countLabel(p.count)}</span>
+            </span>
+            {p.amount > 0.01 && (
+              <span className={cn('font-semibold tabular-nums', tone === 'owe' ? 'text-rose-700 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400')}>
+                {money(p.amount)}
+              </span>
+            )}
+            <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />
+          </button>
+        </li>
+      ))}
+    </ul>
   )
 }
 

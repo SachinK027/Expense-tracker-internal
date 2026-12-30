@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { ChevronRight, Users } from 'lucide-react'
+import { Users } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { format, parseISO } from 'date-fns'
 import { supabase } from '@/lib/supabase'
@@ -8,20 +8,20 @@ import { useAuth } from '@/contexts/AuthContext'
 import { computeMyPairBalances, expenseStatusForUser, resolveGroup } from '@/lib/calculations'
 import { fetchAllRows } from '@/lib/fetchAll'
 import { currentMonth, money, sortLedger, type LedgerItem } from '@/lib/ledger'
-import { formatCurrency, inviteLink, cn } from '@/lib/utils'
+import { formatCurrency, inviteLink } from '@/lib/utils'
 import type { ExpenseGroup, GroupExpense, GroupMember, PersonPairBalance, Settlement } from '@/types/database'
 import { PageLoader } from '@/components/ui/Loading'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { Modal } from '@/components/ui/Modal'
 import {
-  BalanceHero, KpiGrid, LedgerHeader, LedgerHistory, LedgerList, LedgerTabs, MemberAvatar, MobileActions, MonthPicker, Section, TextButton,
+  BalanceKpis, DueList, KpiGrid, LedgerHeader, LedgerHistory, LedgerList, LedgerTabs, MobileActions, MonthPicker, PageActions, Section, TextButton,
 } from '@/components/ledger/Ledger'
 import { GroupExpenseForm } from './GroupExpenseForm'
 import { SettlementForm } from './SettlementForm'
 import { MarkPaidForm } from './MarkPaidForm'
 import { PersonSheet, SplitSheet } from './GroupSheets'
 
-type Tab = 'overview' | 'history' | 'members'
+type Tab = 'overview' | 'balances' | 'history' | 'members'
 
 export function GroupDetail() {
   const { id } = useParams<{ id: string }>()
@@ -152,6 +152,7 @@ export function GroupDetail() {
         note: !involved ? 'Not in this' : st.kind === 'owe' ? `Pay ${money(st.amount)}` : st.kind === 'owed' ? `Get ${money(st.amount)}` : 'Settled',
         tone: st.kind === 'owe' ? 'owe' : st.kind === 'owed' ? 'get' : 'plain',
         onOpen: () => setOpenSplitId(e.id),
+        people: [...new Set([...parts.map((p) => p.user_id), ...(e.expense_payments || []).map((p) => p.user_id)])],
       }
     })
     const payment = (p: { id: string; from_user_id: string; to_user_id: string; amount: number; created_at: string }, date: string, detail: string): LedgerItem => {
@@ -168,6 +169,7 @@ export function GroupDetail() {
         amount: mine ? Number(p.amount) : null,
         note: sent ? 'Sent' : mine ? 'Received' : 'Hidden',
         tone: mine && !sent ? 'get' : 'plain',
+        people: [p.from_user_id, p.to_user_id],
       }
     }
     for (const s of settlements) items.push(payment(s, s.settlement_date, s.notes ? `Settle up · ${s.notes}` : 'Settle up'))
@@ -252,15 +254,22 @@ export function GroupDetail() {
         backTo="/groups" backLabel="All groups" name={group.name} description={group.description}
         memberCount={members.length} accent="green" onInvite={copyInvite}
       />
-      <BalanceHero
-        owe={totalOwedByYou} owed={totalOwedToYou} oweTo={owedByYou.map((p) => p.name)} owedBy={owedToYou.map((p) => p.name)}
-        accent="green" addLabel="New split" onAdd={openAdd} onSettle={openSettle}
-        desktopOnly={tab !== 'overview'}
+      <BalanceKpis
+        owe={totalOwedByYou}
+        owed={totalOwedToYou}
+        oweHint={owedByYou.length ? `${owedByYou.length} ${owedByYou.length === 1 ? 'person' : 'people'}` : 'You owe nobody'}
+        owedHint={owedToYou.length ? `${owedToYou.length} ${owedToYou.length === 1 ? 'person' : 'people'}` : 'Nobody owes you'}
       />
+      <PageActions accent="green" addLabel="New split" onAdd={openAdd} onSettle={openSettle} />
       <LedgerTabs
         value={tab}
         onChange={setTab}
-        tabs={[{ key: 'overview', label: 'Overview' }, { key: 'history', label: 'History' }, { key: 'members', label: 'Members' }]}
+        tabs={[
+          { key: 'overview', label: 'Overview' },
+          { key: 'balances', label: 'Balances' },
+          { key: 'history', label: 'History' },
+          { key: 'members', label: 'Members' },
+        ]}
       />
 
       {tab === 'overview' && (
@@ -271,13 +280,6 @@ export function GroupDetail() {
           </div>
           <div className="grid items-start gap-6 lg:grid-cols-2">
             <div className="space-y-6">
-              {pairs.length === 0 ? (
-                <div className="card"><EmptyState icon={Users} title="Invite members" description="Balances appear once people join and split" /></div>
-              ) : (owedByYou.length > 0 || owedToYou.length > 0) && (
-                <Section title="Who pays whom" hint="Tap a person to see the splits or settle up">
-                  <PeopleList people={[...owedByYou, ...owedToYou]} onOpen={setPerson} />
-                </Section>
-              )}
               {toPay.length > 0 && (
                 <Section
                   title="Splits you need to pay"
@@ -307,13 +309,42 @@ export function GroupDetail() {
         </div>
       )}
 
+      {tab === 'balances' && (
+        <div className="space-y-6">
+          {pairs.length === 0 ? (
+            <div className="card"><EmptyState icon={Users} title="Invite members" description="Balances appear once people join and split" /></div>
+          ) : (
+            <>
+              <Section title="Owed by you" hint="People you still need to pay. Tap to see the history.">
+                <DueList
+                  people={owedByYou.map((p) => ({ userId: p.userId, name: p.name, avatarUrl: p.avatarUrl, amount: Math.abs(p.net), count: p.unpaidExpenseCount }))}
+                  tone="owe"
+                  countLabel={(n) => (n === 0 ? 'Balance open' : n === 1 ? '1 unpaid split' : `${n} unpaid splits`)}
+                  empty="You don't owe anyone"
+                  onOpen={(p) => setPerson(pairs.find((x) => x.userId === p.userId) || null)}
+                />
+              </Section>
+              <Section title="Owed to you" hint="People who still need to pay you. Tap to see the history.">
+                <DueList
+                  people={owedToYou.map((p) => ({ userId: p.userId, name: p.name, avatarUrl: p.avatarUrl, amount: p.net, count: p.unpaidExpenseCount }))}
+                  tone="get"
+                  countLabel={(n) => (n === 0 ? 'Balance open' : n === 1 ? '1 unpaid split' : `${n} unpaid splits`)}
+                  empty="Nobody owes you"
+                  onOpen={(p) => setPerson(pairs.find((x) => x.userId === p.userId) || null)}
+                />
+              </Section>
+            </>
+          )}
+        </div>
+      )}
+
       {tab === 'history' && <LedgerHistory items={history} month={month} onMonth={setMonth} searchHint="Search name or note" />}
 
       {tab === 'members' && (
-        <Section title="Everyone in this group" hint="What is pending between you and each person">
+        <Section title="Everyone in this group" hint="Tap a person to see the history with them">
           {pairs.length === 0
             ? <EmptyState icon={Users} title="Only you so far" description="Tap Invite to share the group code" />
-            : <PeopleList people={pairs} onOpen={setPerson} />}
+            : <MemberRows people={pairs} onOpen={setPerson} />}
         </Section>
       )}
 
@@ -388,10 +419,18 @@ export function GroupDetail() {
         {person && (
           <PersonSheet
             person={person}
-            expenses={resolved.expenses.filter((e) => person.relatedExpenseIds.includes(e.id))}
-            myId={myId}
             onSettle={() => { openSettleFor(person); setPerson(null) }}
-            onOpen={(e) => { setPerson(null); setOpenSplitId(e.id) }}
+            history={(
+              <div className="overflow-hidden rounded-2xl border border-slate-100 dark:border-slate-800">
+                <LedgerList
+                  items={history.filter((i) => i.mine && i.people?.includes(person.userId)).slice(0, 40).map((i) => ({
+                    ...i,
+                    onOpen: i.onOpen ? () => { setPerson(null); i.onOpen?.() } : undefined,
+                  }))}
+                  empty="No history with this person yet"
+                />
+              </div>
+            )}
           />
         )}
       </Modal>
@@ -399,28 +438,19 @@ export function GroupDetail() {
   )
 }
 
-function PeopleList({ people, onOpen }: { people: PersonPairBalance[]; onOpen: (p: PersonPairBalance) => void }) {
+function MemberRows({ people, onOpen }: { people: PersonPairBalance[]; onOpen: (p: PersonPairBalance) => void }) {
   return (
-    <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+    <div className="divide-y divide-slate-100 dark:divide-slate-800">
       {people.map((p) => (
-        <li key={p.userId}>
-          <button type="button" onClick={() => onOpen(p)} className="flex w-full items-center gap-3 px-4 py-3 text-left transition hover:bg-slate-50 dark:hover:bg-slate-800/50">
-            <MemberAvatar name={p.name} url={p.avatarUrl} />
-            <span className="min-w-0 flex-1">
-              <span className="block truncate font-medium">{p.name}</span>
-              <span className="text-sm text-slate-500 dark:text-slate-400">
-                {p.net < -0.01 ? 'You need to pay' : p.net > 0.01 ? 'Will pay you' : 'Settled'}
-              </span>
-            </span>
-            {Math.abs(p.net) > 0.01 && (
-              <span className={cn('font-semibold tabular-nums', p.net < 0 ? 'text-rose-700 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400')}>
-                {money(Math.abs(p.net))}
-              </span>
-            )}
-            <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />
-          </button>
-        </li>
+        <DueList
+          key={p.userId}
+          people={[{ userId: p.userId, name: p.name, avatarUrl: p.avatarUrl, amount: Math.abs(p.net), count: 0 }]}
+          tone={p.net < -0.01 ? 'owe' : 'get'}
+          countLabel={() => (Math.abs(p.net) <= 0.01 ? 'Settled' : p.net < 0 ? 'You need to pay' : 'Will pay you')}
+          empty=""
+          onOpen={() => onOpen(p)}
+        />
       ))}
-    </ul>
+    </div>
   )
 }

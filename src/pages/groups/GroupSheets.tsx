@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { format, parseISO } from 'date-fns'
 import { HandCoins, Pencil } from 'lucide-react'
 import { DetailLine, MemberAvatar } from '@/components/ledger/Ledger'
@@ -71,12 +72,10 @@ export function SplitSheet({ expense, myId, nameOf, onMarkPaid, onEdit }: {
   )
 }
 
-export function PersonSheet({ person, expenses, myId, onSettle, onOpen }: {
+export function PersonSheet({ person, history, onSettle }: {
   person: PersonPairBalance
-  expenses: GroupExpense[]
-  myId: string
+  history: ReactNode
   onSettle: () => void
-  onOpen: (e: GroupExpense) => void
 }) {
   const open = Math.abs(person.net) > 0.01
   return (
@@ -100,29 +99,8 @@ export function PersonSheet({ person, expenses, myId, onSettle, onOpen }: {
         </button>
       )}
       <div>
-        <h3 className="mb-1 text-sm font-semibold">Open splits together</h3>
-        {expenses.length === 0 ? (
-          <p className="text-sm text-slate-500">No open splits</p>
-        ) : (
-          <ul className="divide-y divide-slate-100 dark:divide-slate-800">
-            {expenses.map((e) => {
-              const st = expenseStatusForUser(e, myId)
-              return (
-                <li key={e.id}>
-                  <button type="button" onClick={() => onOpen(e)} className="flex w-full items-center justify-between gap-3 py-3 text-left text-sm">
-                    <span className="min-w-0">
-                      <span className="block truncate font-medium">{e.title}</span>
-                      <span className="text-xs text-slate-500">{format(parseISO(e.expense_date), 'd MMM yyyy')}</span>
-                    </span>
-                    <span className={cn('shrink-0 font-semibold', st.kind === 'owe' ? 'text-rose-700 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400')}>
-                      {st.kind === 'owe' ? `Pay ${money(st.amount)}` : st.kind === 'owed' ? `Get ${money(st.amount)}` : ''}
-                    </span>
-                  </button>
-                </li>
-              )
-            })}
-          </ul>
-        )}
+        <h3 className="mb-2 text-sm font-semibold">History with {person.name.split(' ')[0]}</h3>
+        {history}
       </div>
     </div>
   )
