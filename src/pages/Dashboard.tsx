@@ -1,20 +1,25 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { Eye, EyeOff } from 'lucide-react'
 import {
-  Wallet, TrendingUp, TrendingDown, Users, UtensilsCrossed, ArrowRightLeft, Scale,
-} from 'lucide-react'
-import {
-  AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
+  Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts'
-import { format, parseISO, startOfMonth, eachDayOfInterval, endOfMonth, subDays } from 'date-fns'
+import { eachDayOfInterval, endOfMonth, format, parseISO, startOfMonth, subDays } from 'date-fns'
 import { supabase } from '@/lib/supabase'
 import { useAuth } from '@/contexts/AuthContext'
 import { computeGroupBalances, computeTiffinBalances, sumIOwe, sumOwedToMe } from '@/lib/calculations'
 import { fetchAllRows } from '@/lib/fetchAll'
-import { formatCurrency, formatDate } from '@/lib/utils'
+import { cn, formatCurrency, formatDate } from '@/lib/utils'
 import type { GroupExpense, PersonalTransaction, Settlement, TiffinMeal, TiffinSettlement } from '@/types/database'
-import { StatCard } from '@/components/ui/StatCard'
 import { PageLoader } from '@/components/ui/Loading'
+
+const HIDE_KEY = 'hisaab-hide-amounts'
+
+interface Reminder {
+  label: string
+  amount: number
+  to: string
+}
 
 export function Dashboard() {
   const { user, profile } = useAuth()
@@ -24,12 +29,12 @@ export function Dashboard() {
   const [groupOwe, setGroupOwe] = useState(0)
   const [tiffinOwed, setTiffinOwed] = useState(0)
   const [tiffinOwe, setTiffinOwe] = useState(0)
-  const [reminders, setReminders] = useState<string[]>([])
+  const [reminders, setReminders] = useState<Reminder[]>([])
+  const [hidden, setHidden] = useState(() => localStorage.getItem(HIDE_KEY) === '1')
 
   const load = useCallback(async () => {
     if (!user) return
     setLoading(true)
-    const monthStart = format(startOfMonth(new Date()), 'yyyy-MM-dd')
 
     const { data: txData } = await supabase
       .from('personal_transactions')
@@ -40,11 +45,10 @@ export function Dashboard() {
 
     setTxs((txData as PersonalTransaction[]) || [])
 
-    // Group balances across all memberships
     const { data: gMem } = await supabase.from('group_members').select('group_id').eq('user_id', user.id)
     let gOwed = 0
     let gOwe = 0
-    const remind: string[] = []
+    const remind: Reminder[] = []
     for (const gm of gMem || []) {
       const [{ data: members }, { data: expenses }, { data: settlements }, { data: group }] = await Promise.all([
         supabase.from('group_members').select('user_id, profiles(full_name, email)').eq('group_id', gm.group_id),
@@ -66,12 +70,17 @@ export function Dashboard() {
       gOwed += sumOwedToMe(bals, user.id)
       gOwe += sumIOwe(bals, user.id)
       const mine = bals.find((b) => b.userId === user.id)
-      if (mine && mine.net < -1) remind.push(`Settle ${formatCurrency(Math.abs(mine.net))} in ${group?.name || 'group'}`)
+      if (mine && mine.net < -1) {
+        remind.push({
+          label: `Settle in ${group?.name || 'group'}`,
+          amount: Math.abs(mine.net),
+          to: `/groups/${gm.group_id}`,
+        })
+      }
     }
     setGroupOwed(gOwed)
     setGroupOwe(gOwe)
 
-    // Tiffin
     const { data: tMem } = await supabase
       .from('tiffin_members')
       .select('tiffin_group_id')
@@ -100,13 +109,18 @@ export function Dashboard() {
       tOwed += sumOwedToMe(bals, user.id)
       tOwe += sumIOwe(bals, user.id)
       const mine = bals.find((b) => b.userId === user.id)
-      if (mine && mine.net < -1) remind.push(`Settle tiffin ${formatCurrency(Math.abs(mine.net))} in ${tg?.name || 'tiffin'}`)
+      if (mine && mine.net < -1) {
+        remind.push({
+          label: `Settle tiffin in ${tg?.name || 'tiffin'}`,
+          amount: Math.abs(mine.net),
+          to: `/tiffin/${tm.tiffin_group_id}`,
+        })
+      }
     }
     setTiffinOwed(tOwed)
     setTiffinOwe(tOwe)
     setReminders(remind)
     setLoading(false)
-    void monthStart
   }, [user])
 
   useEffect(() => {
@@ -121,6 +135,8 @@ export function Dashboard() {
   const income = monthTx.filter((t) => t.type === 'income').reduce((s, t) => s + Number(t.amount), 0)
   const expense = monthTx.filter((t) => t.type === 'expense').reduce((s, t) => s + Number(t.amount), 0)
   const balance = income - expense
+  const owedToMe = groupOwed + tiffinOwed
+  const iOwe = groupOwe + tiffinOwe
 
   const chartData = useMemo(() => {
     const start = startOfMonth(new Date())
@@ -136,97 +152,192 @@ export function Dashboard() {
     })
   }, [monthTx])
 
+  const show = (n: number) => (hidden ? '••••' : formatCurrency(n))
+
+  const toggleHide = () => {
+    const next = !hidden
+    setHidden(next)
+    localStorage.setItem(HIDE_KEY, next ? '1' : '0')
+  }
+
   if (loading) return <PageLoader />
 
   return (
-    <div className="space-y-6">
+    <div className="mx-auto max-w-5xl space-y-4 pb-6 sm:space-y-5">
       <div>
-        <h1 className="page-title">Hello, {profile?.full_name?.split(' ')[0] || 'there'}</h1>
-        <p className="mt-1 text-sm text-slate-500">Your finance snapshot for {format(new Date(), 'MMMM yyyy')}</p>
+        <h1 className="font-display text-2xl font-semibold tracking-tight text-slate-900 dark:text-white sm:text-3xl">
+          Hello, {profile?.full_name?.split(' ')[0] || 'there'}
+        </h1>
+        <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{format(new Date(), 'MMMM yyyy')}</p>
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <StatCard label="Personal balance" value={formatCurrency(balance)} icon={Wallet} tone={balance >= 0 ? 'positive' : 'negative'} />
-        <StatCard label="Monthly income" value={formatCurrency(income)} icon={TrendingUp} tone="positive" />
-        <StatCard label="Monthly expenses" value={formatCurrency(expense)} icon={TrendingDown} tone="negative" />
-        <StatCard label="Others owe me" value={formatCurrency(groupOwed + tiffinOwed)} icon={Scale} tone="positive" />
+      <section className="overflow-hidden rounded-2xl bg-brand-700 text-white shadow-card dark:bg-brand-800">
+        <div className="flex items-start justify-between gap-3 px-5 pt-5 sm:px-6 sm:pt-6">
+          <div className="min-w-0">
+            <p className="text-sm font-medium text-white/80">Personal balance this month</p>
+            <p className="mt-1 truncate text-3xl font-bold tracking-tight tabular-nums sm:text-4xl">{show(balance)}</p>
+          </div>
+          <button
+            type="button"
+            onClick={toggleHide}
+            className="rounded-full p-2 text-white/90 hover:bg-white/10"
+            aria-label={hidden ? 'Show amounts' : 'Hide amounts'}
+          >
+            {hidden ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
+          </button>
+        </div>
+        <dl className="mt-4 grid grid-cols-2 gap-px bg-white/10 sm:grid-cols-4">
+          <HeroStat label="Income" value={show(income)} />
+          <HeroStat label="Expenses" value={show(expense)} />
+          <HeroStat label="Owed to you" value={show(owedToMe)} />
+          <HeroStat label="You owe" value={show(iOwe)} />
+        </dl>
+      </section>
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        <SplitCard title="Groups" to="/groups" owed={groupOwed} owe={groupOwe} show={show} />
+        <SplitCard title="Tiffin" to="/tiffin" owed={tiffinOwed} owe={tiffinOwe} show={show} />
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <StatCard label="I owe others" value={formatCurrency(groupOwe + tiffinOwe)} icon={ArrowRightLeft} tone="warning" />
-        <StatCard label="Group net owed to me" value={formatCurrency(groupOwed)} icon={Users} />
-        <StatCard label="Tiffin outstanding (owed to me)" value={formatCurrency(tiffinOwed)} icon={UtensilsCrossed} />
-        <StatCard label="Tiffin I owe" value={formatCurrency(tiffinOwe)} icon={UtensilsCrossed} tone="negative" />
-      </div>
-
-      <div className="grid gap-6 lg:grid-cols-5">
-        <div className="card p-5 lg:col-span-3">
-          <h2 className="font-display text-lg font-semibold mb-4">Monthly spending</h2>
-          <ResponsiveContainer width="100%" height={260}>
-            <AreaChart data={chartData}>
+      <div className="grid items-start gap-4 lg:grid-cols-5 lg:gap-5">
+        <section className="card p-4 sm:p-5 lg:col-span-3">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-base font-semibold">Monthly spending</h2>
+            <p className="flex items-center gap-3 text-xs text-slate-500">
+              <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-brand-600" /> Income</span>
+              <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-rose-600" /> Expense</span>
+            </p>
+          </div>
+          <ResponsiveContainer width="100%" height={220}>
+            <AreaChart data={chartData} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
               <defs>
                 <linearGradient id="exp" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#ef4444" stopOpacity={0.25} />
-                  <stop offset="100%" stopColor="#ef4444" stopOpacity={0} />
+                  <stop offset="0%" stopColor="#e11d48" stopOpacity={0.22} />
+                  <stop offset="100%" stopColor="#e11d48" stopOpacity={0} />
                 </linearGradient>
                 <linearGradient id="inc" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#2d9266" stopOpacity={0.25} />
-                  <stop offset="100%" stopColor="#2d9266" stopOpacity={0} />
+                  <stop offset="0%" stopColor="#1f7552" stopOpacity={0.22} />
+                  <stop offset="100%" stopColor="#1f7552" stopOpacity={0} />
                 </linearGradient>
               </defs>
-              <CartesianGrid strokeDasharray="3 3" className="stroke-slate-200 dark:stroke-slate-700" />
-              <XAxis dataKey="day" tick={{ fontSize: 11 }} />
-              <YAxis tick={{ fontSize: 11 }} width={40} />
-              <Tooltip formatter={(v: number) => formatCurrency(v)} />
-              <Area type="monotone" dataKey="income" stroke="#2d9266" fill="url(#inc)" strokeWidth={2} />
-              <Area type="monotone" dataKey="expense" stroke="#ef4444" fill="url(#exp)" strokeWidth={2} />
+              <CartesianGrid strokeDasharray="3 3" vertical={false} className="stroke-slate-200 dark:stroke-slate-700" />
+              <XAxis dataKey="day" tick={{ fontSize: 11 }} interval={4} axisLine={false} tickLine={false} />
+              <YAxis tick={{ fontSize: 11 }} width={40} axisLine={false} tickLine={false} />
+              <Tooltip formatter={(v: number) => (hidden ? '••••' : formatCurrency(v))} />
+              <Area type="monotone" dataKey="income" name="Income" stroke="#1f7552" fill="url(#inc)" strokeWidth={2} />
+              <Area type="monotone" dataKey="expense" name="Expense" stroke="#e11d48" fill="url(#exp)" strokeWidth={2} />
             </AreaChart>
           </ResponsiveContainer>
-        </div>
+        </section>
 
-        <div className="card p-5 lg:col-span-2 space-y-4">
-          <h2 className="font-display text-lg font-semibold">Settlement reminders</h2>
+        <section className="card p-4 sm:p-5 lg:col-span-2">
+          <h2 className="text-base font-semibold">Settle up</h2>
           {reminders.length === 0 ? (
-            <p className="text-sm text-slate-500">You're all caught up.</p>
+            <p className="mt-3 rounded-xl bg-brand-50 px-3 py-3 text-sm text-brand-800 dark:bg-brand-950/40 dark:text-brand-200">
+              You are all caught up.
+            </p>
           ) : (
-            <ul className="space-y-2">
-              {reminders.map((r, i) => (
-                <li key={i} className="rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 text-sm px-3 py-2">
-                  {r}
+            <ul className="mt-3 space-y-2">
+              {reminders.map((r) => (
+                <li key={r.to} className="rounded-xl bg-amber-50 px-3 py-3 dark:bg-amber-950/40">
+                  <p className="text-sm font-medium text-amber-950 dark:text-amber-100">{r.label}</p>
+                  <div className="mt-2 flex items-center justify-between gap-3">
+                    <p className="text-base font-semibold tabular-nums text-amber-900 dark:text-amber-200">
+                      {hidden ? '••••' : formatCurrency(r.amount)}
+                    </p>
+                    <Link to={r.to} className="btn-primary shrink-0 !px-3 !py-2 !text-xs">Settle</Link>
+                  </div>
                 </li>
               ))}
             </ul>
           )}
-          <div className="pt-2 space-y-2 border-t border-slate-100 dark:border-slate-800">
-            <Link to="/groups" className="btn-secondary w-full">Open groups</Link>
-            <Link to="/tiffin" className="btn-secondary w-full">Open tiffin</Link>
-          </div>
-        </div>
+        </section>
       </div>
 
-      <div className="card overflow-hidden">
-        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100 dark:border-slate-800">
-          <h2 className="font-display text-lg font-semibold">Recent transactions</h2>
-          <Link to="/expenses" className="text-sm font-semibold text-brand-700 dark:text-brand-400">View all</Link>
+      <section className="card overflow-hidden">
+        <div className="flex items-center justify-between px-4 py-3.5 sm:px-5">
+          <h2 className="text-base font-semibold">Recent transactions</h2>
+          <Link to="/expenses" className="text-sm font-semibold text-brand-700 dark:text-brand-300">View all</Link>
         </div>
-        {txs.slice(0, 8).length === 0 ? (
-          <p className="p-5 text-sm text-slate-500">No personal transactions yet</p>
+        {txs.length === 0 ? (
+          <p className="px-5 pb-5 text-sm text-slate-500">No personal transactions yet</p>
         ) : (
-          <div className="divide-y divide-slate-100 dark:divide-slate-800">
-            {txs.slice(0, 8).map((t) => (
-              <div key={t.id} className="flex justify-between px-5 py-3 text-sm">
-                <div>
-                  <p className="font-medium">{t.expense_categories?.name || t.type}</p>
-                  <p className="text-xs text-slate-500">{formatDate(t.transaction_date)}</p>
-                </div>
-                <p className={t.type === 'income' ? 'text-emerald-600 font-semibold' : 'font-semibold'}>
-                  {t.type === 'income' ? '+' : '−'}{formatCurrency(Number(t.amount))}
-                </p>
-              </div>
-            ))}
-          </div>
+          <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+            {txs.slice(0, 8).map((t) => {
+              const category = t.expense_categories?.name || (t.type === 'income' ? 'Income' : 'Expense')
+              const title = t.notes?.trim() || category
+              return (
+                <li key={t.id} className="flex items-center gap-3 px-4 py-3 sm:px-5">
+                  <span
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-xs font-bold text-white"
+                    style={{ background: t.expense_categories?.color || '#64748b' }}
+                  >
+                    {category.slice(0, 2).toUpperCase()}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate font-medium">{title}</span>
+                    <span className="block truncate text-xs text-slate-500">
+                      {t.notes?.trim() ? `${category} · ` : ''}{formatDate(t.transaction_date)}
+                    </span>
+                  </span>
+                  <span className={cn(
+                    'shrink-0 font-semibold tabular-nums',
+                    t.type === 'income' ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'
+                  )}>
+                    {hidden ? '••••' : `${t.type === 'income' ? '+' : '−'}${formatCurrency(Number(t.amount))}`}
+                  </span>
+                </li>
+              )
+            })}
+          </ul>
         )}
-      </div>
+      </section>
     </div>
+  )
+}
+
+function HeroStat({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="bg-brand-700 px-4 py-3 dark:bg-brand-800 sm:px-5">
+      <dt className="text-xs text-white/75">{label}</dt>
+      <dd className="mt-0.5 truncate text-sm font-semibold tabular-nums sm:text-base">{value}</dd>
+    </div>
+  )
+}
+
+function SplitCard({
+  title, to, owed, owe, show,
+}: {
+  title: string
+  to: string
+  owed: number
+  owe: number
+  show: (n: number) => string
+}) {
+  return (
+    <Link to={to} className="card block p-4 transition hover:border-brand-200 dark:hover:border-brand-800">
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-sm font-semibold">{title}</p>
+        <span className="text-xs font-semibold text-brand-700 dark:text-brand-300">Open</span>
+      </div>
+      <div className="mt-3 grid grid-cols-2 gap-3">
+        <div className="rounded-xl bg-emerald-50 px-3 py-2 dark:bg-emerald-950/30">
+          <p className="text-xs text-emerald-800 dark:text-emerald-300">Owed to you</p>
+          <p className="mt-0.5 font-semibold tabular-nums text-emerald-800 dark:text-emerald-300">{show(owed)}</p>
+        </div>
+        <div className={cn(
+          'rounded-xl px-3 py-2',
+          owe > 0 ? 'bg-rose-50 dark:bg-rose-950/30' : 'bg-slate-50 dark:bg-slate-800/60'
+        )}>
+          <p className={cn('text-xs', owe > 0 ? 'text-rose-800 dark:text-rose-300' : 'text-slate-500')}>You owe</p>
+          <p className={cn(
+            'mt-0.5 font-semibold tabular-nums',
+            owe > 0 ? 'text-rose-800 dark:text-rose-300' : 'text-slate-600 dark:text-slate-300'
+          )}>
+            {show(owe)}
+          </p>
+        </div>
+      </div>
+    </Link>
   )
 }
